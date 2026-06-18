@@ -1,0 +1,481 @@
+// ============================================================================
+//  Events Platform — Prisma schema (Stage 2: Database design)
+//  PostgreSQL. All access goes through Prisma (no raw SQL) — параметризовано.
+//  Naming: PascalCase models, camelCase fields, snake_case table/column maps.
+// ============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  // postgresqlExtensions: enables `extensions` in the datasource (citext, pg_trgm)
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [citext, pg_trgm] // citext: case-insensitive email; pg_trgm: search
+}
+
+// ============================ ENUMS =========================================
+
+enum Role {
+  USER
+  MODERATOR
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+  DELETED
+}
+
+enum Language {
+  ENGLISH
+  RUSSIAN
+  CHINESE
+  ARABIC
+  SPANISH
+  FRENCH
+  GERMAN
+  PORTUGUESE
+  HINDI
+  JAPANESE
+  KOREAN
+  TURKISH
+  OTHER
+}
+
+enum EventCategory {
+  NETWORKING
+  LANGUAGE_EXCHANGE
+  SPORTS
+  HIKING
+  FOOD
+  NIGHTLIFE
+  BUSINESS
+  CULTURE
+  TOURISM
+  STUDY
+  OTHER
+}
+
+enum EventPrivacy {
+  PUBLIC
+  REQUEST_ACCESS
+  PRIVATE
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  COMPLETED
+}
+
+enum ParticipantStatus {
+  INVITED // приглашён (private), ещё не принял
+  PENDING // подал заявку (request access), ждёт одобрения
+  APPROVED // подтверждён — видит точный адрес и чат
+  REJECTED // организатор отклонил
+  CANCELLED // сам отменил участие
+  REMOVED // удалён организатором/модератором
+}
+
+enum ParticipantRole {
+  ORGANIZER
+  CO_HOST
+  ATTENDEE
+}
+
+enum ScanStatus {
+  PENDING // в карантине, ждёт ClamAV
+  CLEAN
+  INFECTED
+  FAILED
+}
+
+enum TokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum ReportTargetType {
+  USER
+  EVENT
+  CHAT_MESSAGE
+  REVIEW
+}
+
+enum ReportReason {
+  SPAM
+  HARASSMENT
+  INAPPROPRIATE_CONTENT
+  SCAM
+  VIOLENCE
+  HATE_SPEECH
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  REVIEWING
+  RESOLVED
+  DISMISSED
+}
+
+enum NotificationType {
+  JOIN_REQUEST
+  REQUEST_APPROVED
+  REQUEST_REJECTED
+  EVENT_UPDATED
+  EVENT_CANCELLED
+  EVENT_REMINDER
+  NEW_MESSAGE
+  NEW_REVIEW
+  INVITE
+  REPORT_RESOLVED
+  SYSTEM
+}
+
+enum ModerationActionType {
+  HIDE_EVENT
+  UNHIDE_EVENT
+  DELETE_MESSAGE
+  SUSPEND_USER
+  BAN_USER
+  UNBAN_USER
+  RESOLVE_REPORT
+  DISMISS_REPORT
+}
+
+// ============================ IDENTITY ======================================
+
+model User {
+  id              String     @id @default(uuid()) @db.Uuid
+  email           String     @unique @db.Citext
+  passwordHash    String     @map("password_hash") // Argon2id
+  emailVerified   Boolean    @default(false) @map("email_verified")
+  role            Role       @default(USER)
+  status          UserStatus @default(ACTIVE)
+
+  // profile
+  displayName     String     @map("display_name") @db.VarChar(80)
+  avatarKey       String?    @map("avatar_key") // S3 key
+  countryCode     String?    @map("country_code") @db.Char(2) // ISO-3166-1 alpha-2
+  bio             String?    @db.VarChar(1000)
+  spokenLanguages Language[] @map("spoken_languages")
+
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime?  @map("deleted_at") @db.Timestamptz(6) // soft delete
+
+  // relations
+  organizedEvents Event[]            @relation("EventOrganizer")
+  participations  EventParticipant[]
+  messages        ChatMessage[]
+  refreshTokens   RefreshToken[]
+  verifyTokens    VerificationToken[]
+  notifications   Notification[]
+  reviewsAuthored Review[]           @relation("ReviewAuthor")
+  reviewsReceived Review[]           @relation("ReviewedOrganizer")
+  reportsFiled    Report[]           @relation("Reporter")
+  blocksMade      UserBlock[]        @relation("Blocker")
+  blocksReceived  UserBlock[]        @relation("Blocked")
+  auditLogs       AuditLog[]
+  moderations     ModerationAction[] @relation("Moderator")
+  chatReads       ChatRead[]
+
+  @@index([status])
+  @@index([spokenLanguages], type: Gin)
+  @@index([createdAt])
+  @@map("users")
+}
+
+model RefreshToken {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash") // SHA-256 of opaque token
+  familyId      String    @map("family_id") @db.Uuid // rotation family — detect reuse
+  userAgent     String?   @map("user_agent")
+  ipAddress     String?   @map("ip_address")
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
+  replacedById  String?   @map("replaced_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model VerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  type      TokenType
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@map("verification_tokens")
+}
+
+// ============================ GEO ===========================================
+
+model City {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @db.VarChar(120)
+  region    String?  @db.VarChar(120)
+  countryCode String @default("RU") @map("country_code") @db.Char(2)
+  lat       Decimal? @db.Decimal(9, 6)
+  lng       Decimal? @db.Decimal(9, 6)
+
+  events    Event[]
+
+  @@unique([name, region, countryCode])
+  @@index([name])
+  @@map("cities")
+}
+
+// ============================ EVENTS ========================================
+
+model Event {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizerId     String        @map("organizer_id") @db.Uuid
+  cityId          String        @map("city_id") @db.Uuid
+
+  title           String        @db.VarChar(140)
+  description     String        @db.VarChar(5000)
+  category        EventCategory
+  privacy         EventPrivacy  @default(PUBLIC)
+  status          EventStatus   @default(DRAFT)
+  spokenLanguages Language[]    @map("spoken_languages")
+
+  startsAt        DateTime      @map("starts_at") @db.Timestamptz(6)
+  endsAt          DateTime?     @map("ends_at") @db.Timestamptz(6)
+
+  // location — addressExact раскрывается только APPROVED-участникам (логика в app-слое)
+  addressExact    String?       @map("address_exact") @db.VarChar(300)
+  locationName    String?       @map("location_name") @db.VarChar(200) // публичный ориентир/район
+  lat             Decimal?      @db.Decimal(9, 6)
+  lng             Decimal?      @db.Decimal(9, 6)
+
+  maxParticipants Int?          @map("max_participants") // null = без лимита
+  inviteSlug      String?       @unique @map("invite_slug") // секретная ссылка для PRIVATE
+
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime?     @map("deleted_at") @db.Timestamptz(6)
+  hiddenByModerator Boolean     @default(false) @map("hidden_by_moderator")
+
+  organizer       User              @relation("EventOrganizer", fields: [organizerId], references: [id], onDelete: Cascade)
+  city            City              @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  photos          EventPhoto[]
+  participants    EventParticipant[]
+  invites         EventInvite[]
+  messages        ChatMessage[]
+  reviews         Review[]
+  chatReads       ChatRead[]
+
+  @@index([cityId])
+  @@index([organizerId])
+  @@index([category])
+  @@index([privacy, status])
+  @@index([startsAt])
+  @@index([spokenLanguages], type: Gin)
+  @@map("events")
+}
+
+model EventPhoto {
+  id         String     @id @default(uuid()) @db.Uuid
+  eventId    String     @map("event_id") @db.Uuid
+  storageKey String     @map("storage_key") // S3/MinIO key
+  mimeType   String     @map("mime_type") @db.VarChar(100)
+  sizeBytes  Int        @map("size_bytes")
+  scanStatus ScanStatus @default(PENDING) @map("scan_status")
+  position   Int        @default(0)
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  event      Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+  @@map("event_photos")
+}
+
+model EventParticipant {
+  id        String            @id @default(uuid()) @db.Uuid
+  eventId   String            @map("event_id") @db.Uuid
+  userId    String            @map("user_id") @db.Uuid
+  role      ParticipantRole   @default(ATTENDEE)
+  status    ParticipantStatus @default(PENDING)
+  message   String?           @db.VarChar(500) // сообщение к заявке
+  decidedAt DateTime?         @map("decided_at") @db.Timestamptz(6)
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  event     Event             @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, userId]) // один участник — одна запись на событие
+  @@index([userId, status])
+  @@index([eventId, status])
+  @@map("event_participants")
+}
+
+model EventInvite {
+  id         String    @id @default(uuid()) @db.Uuid
+  eventId    String    @map("event_id") @db.Uuid
+  token      String    @unique // одноразовая ссылка-приглашение
+  email      String?   @db.Citext // адресное приглашение (опц.)
+  maxUses    Int       @default(1) @map("max_uses")
+  uses       Int       @default(0)
+  expiresAt  DateTime? @map("expires_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  event      Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+  @@map("event_invites")
+}
+
+// ============================ CHAT ==========================================
+
+model ChatMessage {
+  id        String    @id @default(uuid()) @db.Uuid
+  eventId   String    @map("event_id") @db.Uuid
+  senderId  String    @map("sender_id") @db.Uuid
+  body      String    @db.VarChar(2000)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6) // модерация
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  event     Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  sender    User      @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, createdAt])
+  @@map("chat_messages")
+}
+
+model ChatRead {
+  eventId    String   @map("event_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  lastReadAt DateTime @default(now()) @map("last_read_at") @db.Timestamptz(6)
+
+  event      Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, userId])
+  @@map("chat_reads")
+}
+
+// ============================ REVIEWS =======================================
+
+model Review {
+  id          String   @id @default(uuid()) @db.Uuid
+  eventId     String   @map("event_id") @db.Uuid
+  authorId    String   @map("author_id") @db.Uuid
+  organizerId String   @map("organizer_id") @db.Uuid
+  rating      Int      @db.SmallInt // 1..5 (CHECK в миграции)
+  comment     String?  @db.VarChar(1000)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  event       Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  author      User     @relation("ReviewAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  organizer   User     @relation("ReviewedOrganizer", fields: [organizerId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, authorId]) // один отзыв на событие от участника
+  @@index([organizerId])
+  @@map("reviews")
+}
+
+// ============================ MODERATION ====================================
+
+model Report {
+  id          String           @id @default(uuid()) @db.Uuid
+  reporterId  String           @map("reporter_id") @db.Uuid
+  targetType  ReportTargetType @map("target_type")
+  targetId    String           @map("target_id") @db.Uuid // полиморфная ссылка (валидация в app)
+  reason      ReportReason
+  details     String?          @db.VarChar(1000)
+  status      ReportStatus     @default(OPEN)
+  resolvedById String?         @map("resolved_by_id") @db.Uuid
+  resolvedAt  DateTime?        @map("resolved_at") @db.Timestamptz(6)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  reporter    User             @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([targetType, targetId])
+  @@map("reports")
+}
+
+model UserBlock {
+  blockerId String   @map("blocker_id") @db.Uuid
+  blockedId String   @map("blocked_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  blocker   User     @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked   User     @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("user_blocks")
+}
+
+model ModerationAction {
+  id          String               @id @default(uuid()) @db.Uuid
+  moderatorId String               @map("moderator_id") @db.Uuid
+  action      ModerationActionType
+  targetType  ReportTargetType     @map("target_type")
+  targetId    String               @map("target_id") @db.Uuid
+  reason      String?              @db.VarChar(500)
+  createdAt   DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  moderator   User                 @relation("Moderator", fields: [moderatorId], references: [id], onDelete: Cascade)
+
+  @@index([moderatorId])
+  @@index([targetType, targetId])
+  @@map("moderation_actions")
+}
+
+// ============================ NOTIFICATIONS / AUDIT =========================
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  payload   Json             @db.JsonB // { eventId, actorId, ... }
+  read      Boolean          @default(false)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read, createdAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid // null = система
+  action     String   @db.VarChar(100) // напр. "event.create", "auth.login"
+  targetType String?  @map("target_type") @db.VarChar(50)
+  targetId   String?  @map("target_id") @db.Uuid
+  ipAddress  String?  @map("ip_address")
+  meta       Json?    @db.JsonB
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([action])
+  @@index([targetType, targetId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
