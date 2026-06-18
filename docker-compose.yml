@@ -1,0 +1,83 @@
+# Local development stack. Bring up with: docker compose up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app_password}
+      POSTGRES_DB: ${POSTGRES_DB:-events}
+    ports: ['5433:5432'] # host 5433 -> container 5432 (avoid clash with a local Postgres)
+    volumes: ['pgdata:/var/lib/postgresql/data']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-app}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    ports: ['6380:6379'] # host 6380 -> container 6379 (avoid clash with a local Redis)
+    volumes: ['redisdata:/data']
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    ports: ['9000:9000', '9001:9001']
+    volumes: ['miniodata:/data']
+
+  # Creates the public + quarantine buckets on startup
+  minio-init:
+    image: minio/mc:latest
+    depends_on: [minio]
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 ${S3_ACCESS_KEY:-minioadmin} ${S3_SECRET_KEY:-minioadmin}; do sleep 1; done;
+      mc mb -p local/${S3_BUCKET:-events-media};
+      mc mb -p local/${S3_BUCKET_QUARANTINE:-events-quarantine};
+      mc anonymous set download local/${S3_BUCKET:-events-media};
+      exit 0;
+      "
+
+  clamav:
+    # Pinned multi-arch tag (supports arm64). For local dev you can skip this
+    # service entirely and set CLAMAV_ENABLED=false in .env.
+    image: clamav/clamav:1.3
+    platform: linux/amd64 # fallback to emulation if a native arch image is unavailable
+    ports: ['3310:3310']
+    healthcheck:
+      test: ['CMD', 'clamdcheck.sh']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+  # Mailpit: native arm64, drop-in replacement for MailHog (SMTP 1025, UI 8025)
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ['1025:1025', '8025:8025'] # 8025 = web UI
+
+  api:
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+    ports: ['4000:4000']
+    # On boot: apply migrations, run constraints SQL, then start
+    command: >
+      sh -c "npx prisma migrate deploy &&
+             node dist/main.js"
+
+  web:
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    env_file: .env
+    depends_on: [api]
+    ports: ['3000:3000']
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:

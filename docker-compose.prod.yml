@@ -1,0 +1,45 @@
+# Production overlay. Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Differences from dev: nginx TLS proxy in front, no exposed DB/Redis ports,
+# real SMTP, MinIO not publicly exposed (or swap S3_* env to Cloudflare R2).
+services:
+  postgres:
+    ports: [] # not exposed publicly
+    restart: always
+
+  redis:
+    ports: []
+    restart: always
+
+  minio:
+    ports: [] # served only via internal network / signed URLs
+    restart: always
+
+  clamav:
+    restart: always
+
+  api:
+    restart: always
+    environment:
+      NODE_ENV: production
+      COOKIE_SECURE: 'true'
+    # migrations run as a one-shot before scaling; see deploy docs
+
+  web:
+    restart: always
+    environment:
+      NODE_ENV: production
+    ports: []
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on: [api, web]
+    ports: ['80:80', '443:443']
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./infra/nginx/certs:/etc/nginx/certs:ro
+    restart: always
+
+  # Mailpit is dev-only; production uses external SMTP via env (no service here).
+  mailpit:
+    profiles: ['donotstart']
