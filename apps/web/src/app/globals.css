@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-display: 'Inter', Georgia, serif;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply bg-paper text-ink antialiased;
+  }
+  /* RTL-ready: Arabic and other RTL locales flip via dir attribute on <html> */
+  [dir='rtl'] {
+    direction: rtl;
+  }
+}
+
+@layer components {
+  .container-x {
+    @apply mx-auto w-full max-w-content px-6 md:px-10;
+  }
+  /* thin-bordered card — the signature element from the reference mockup */
+  .card {
+    @apply border border-hairline bg-paper transition-colors hover:border-ink;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center px-6 py-3 text-sm font-medium transition-colors;
+  }
+  .btn-primary {
+    @apply btn bg-ink text-paper hover:bg-panel;
+  }
+  .btn-outline {
+    @apply btn border border-ink text-ink hover:bg-ink hover:text-paper;
+  }
+  .input {
+    @apply w-full border border-hairline bg-paper px-4 py-3 text-sm outline-none focus:border-ink;
+  }
+  .label {
+    @apply mb-2 block text-xs uppercase tracking-widest text-muted;
+  }
+  .tag {
+    @apply inline-block border border-hairline px-2 py-1 text-[11px] uppercase tracking-widest text-muted;
+  }
+}
