@@ -7,7 +7,7 @@
     "dev": "nest start --watch",
     "start": "node dist/main.js",
     "start:prod": "node dist/main.js",
-    "lint": "eslint \"src/**/*.ts\" --fix",
+    "lint": "eslint src --max-warnings 9999",
     "typecheck": "tsc --noEmit",
     "test": "jest --config ./test/jest.config.js",
     "test:e2e": "jest --config ./test/jest-e2e.config.js --runInBand",

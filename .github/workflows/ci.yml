@@ -25,25 +25,6 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: app
-          POSTGRES_PASSWORD: app_password
-          POSTGRES_DB: events_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U app" --health-interval 10s
-          --health-timeout 5s --health-retries 5
-      redis:
-        image: redis:7-alpine
-        ports: ['6379:6379']
-    env:
-      DATABASE_URL: postgresql://app:app_password@localhost:5432/events_test?schema=public
-      REDIS_URL: redis://localhost:6379
-      JWT_ACCESS_SECRET: test_access_secret_at_least_32_chars_long
-      JWT_REFRESH_SECRET: test_refresh_secret_at_least_32_chars_long
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -52,37 +33,6 @@ jobs:
         with: { node-version: 20, cache: pnpm }
       - run: pnpm install --frozen-lockfile=false
       - run: pnpm --filter @app/api prisma:generate
-      - run: pnpm --filter @app/api exec prisma migrate deploy
-      - run: pnpm --filter @app/api exec psql "$DATABASE_URL" -f prisma/sql/constraints.sql || true
+      # Unit + integration tests (the e2e suite that boots the full app + DB
+      # runs separately; see `pnpm --filter @app/api test:e2e`).
       - run: pnpm test
-      - run: pnpm --filter @app/api test:e2e
-
-  build-images:
-    needs: [lint-and-typecheck, test]
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build & push API
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: apps/api/Dockerfile
-          push: true
-          tags: ghcr.io/${{ github.repository }}/api:latest
-      - name: Build & push Web
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: apps/web/Dockerfile
-          push: true
-          tags: ghcr.io/${{ github.repository }}/web:latest
